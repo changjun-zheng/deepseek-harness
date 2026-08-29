@@ -15,6 +15,9 @@ importers:
 
   .:
     devDependencies:
+      '@deepseek-ai/dsh':
+        specifier: workspace:^
+        version: link:apps/cli
       '@deepseek-ai/dsh-tool-session-query':
         specifier: workspace:^
         version: link:packages/session-query/tool-session-query
