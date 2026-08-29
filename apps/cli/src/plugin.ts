@@ -112,6 +112,23 @@ function anchorPathSpec(argument: string, cwd: string): string {
 }
 
 /**
+ * Quote one anchored pnpm argument for cmd.exe: `spawnSync` with `shell: true`
+ * joins arguments with spaces and no escaping, so `C:\My Projects\pkg` reaches
+ * pnpm as two arguments and `pkg&calc` runs past the intended command.
+ * Whitespace-free arguments without cmd metacharacters pass through
+ * byte-identical. Inside the quotes a doubled quote carries the argument
+ * through cmd and the shim's CRT parser as one argument with its embedded
+ * quotes doubled, and doubled trailing backslashes keep them from escaping the
+ * closing quote.
+ * @param argument - one anchored pnpm argument.
+ * @returns the argument, cmd-quoted when its content requires it.
+ */
+function quoteForCmd(argument: string): string {
+  if (!/[\s"&|<>^()]/.test(argument)) return argument
+  return `"${argument.replace(/"/g, '""').replace(/(\\+)$/, '$1$1')}"`
+}
+
+/**
  * Run one `dsh plugin` invocation: init if needed, forward to pnpm, reconcile.
  * @param profile - the profile name.
  * @param args - pnpm arguments with relative path specs anchored to the invoking directory.
@@ -130,11 +147,17 @@ export function runPlugin(profile: string, args: readonly string[]): number {
   }
   const before = readProfileManifest(NAME, dir)
   // Windows resolves pnpm through its .cmd shim, which spawn() refuses
-  // without a shell since the CVE-2024-27980 hardening.
-  const result = spawnSync('pnpm', args.map(argument => anchorPathSpec(argument, process.cwd())), {
+  // without a shell since the CVE-2024-27980 hardening. The shell only
+  // concatenates arguments (DEP0190), so each forwarded argument needs its
+  // own cmd quoting to arrive as one argument.
+  const useShell = process.platform === 'win32'
+  const result = spawnSync('pnpm', args.map((argument) => {
+    const anchored = anchorPathSpec(argument, process.cwd())
+    return useShell ? quoteForCmd(anchored) : anchored
+  }), {
     cwd: dir,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: useShell,
   })
   if (result.error !== undefined) {
     const code = (result.error as NodeJS.ErrnoException).code
