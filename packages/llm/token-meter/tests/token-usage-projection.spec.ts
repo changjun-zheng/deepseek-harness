@@ -271,6 +271,10 @@ describe('tokenUsage session projection', () => {
 
   it('does not erase historical billing when the visible surface is replaced', async () => {
     const { ctx, session } = await harness()
+    const changes: unknown[] = []
+    ctx.sessionProjections.onChanged((_session, key, value) => {
+      if (key === 'tokenUsage') changes.push(value)
+    })
     startStep(session, 1, 1)
     usageChunk(session, { inputTokens: 12, outputTokens: 3 }, 1, 1)
     finalUsage(session, { inputTokens: 12, outputTokens: 3 }, 1, 1)
@@ -293,6 +297,80 @@ describe('tokenUsage session projection', () => {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
     })
+    // A summary without provider-reported usage leaves the state reference
+    // untouched, so the fold publishes only the one settlement.
+    expect(changes).toHaveLength(1)
+  })
+
+  it('adds a summarize call\'s provider-reported usage to the total', async () => {
+    const { ctx, session } = await harness()
+    const changes: unknown[] = []
+    ctx.sessionProjections.onChanged((_session, key, value) => {
+      if (key === 'tokenUsage') changes.push(value)
+    })
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 100, outputTokens: 500, cacheReadTokens: 2000 }, 1, 1)
+    finalUsage(session, { inputTokens: 100, outputTokens: 500, cacheReadTokens: 2000 }, 1, 1)
+    const before = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'long history' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('compaction/summary', {
+      compactionId: brandString<CompactionId>('token-usage-compaction'),
+      summary: [{ type: 'text', text: 'summary' }],
+      shadowedRange: { start: before.seq, end: before.seq },
+      shadowedSeqs: [before.seq],
+      shadowedTokenCount: 10,
+      provider: 'mock',
+      model: 'mock',
+      usage: { inputTokens: 536, outputTokens: 2436, cacheReadTokens: 41472 },
+    })
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 636,
+      outputTokens: 2936,
+      cacheReadTokens: 43472,
+      cacheWriteTokens: 0,
+    })
+    // The settlement and the summarize call each publish one add.
+    expect(changes).toEqual([
+      { uncachedInputTokens: 100, outputTokens: 500, cacheReadTokens: 2000, cacheWriteTokens: 0 },
+      { uncachedInputTokens: 636, outputTokens: 2936, cacheReadTokens: 43472, cacheWriteTokens: 0 },
+    ])
+  })
+
+  it('treats each summarize call as a separate cost rather than replacing the prior sample', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 1000 }, 1, 1)
+    finalUsage(session, { inputTokens: 100, outputTokens: 50, cacheReadTokens: 1000 }, 1, 1)
+    const before = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'long history' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    // Identical buckets to the settlement above: a summary is not an Assistant
+    // settlement, so it adds instead of taking over the replacement slot.
+    session.append('compaction/summary', {
+      compactionId: brandString<CompactionId>('token-usage-compaction'),
+      summary: [{ type: 'text', text: 'summary' }],
+      shadowedRange: { start: before.seq, end: before.seq },
+      shadowedSeqs: [before.seq],
+      shadowedTokenCount: 10,
+      provider: 'mock',
+      model: 'mock',
+      usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 1000 },
+    })
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 200,
+      outputTokens: 100,
+      cacheReadTokens: 2000,
+      cacheWriteTokens: 0,
+    })
+    // Occupancy stays request-side only: the summarize call must not move the
+    // pressure numerator (projectedTokens separately carries the appended user
+    // message's estimated surface growth).
+    expect(pressure(ctx, session).pressureTokens).toBe(1100)
   })
 
   it('unregisters with the token-meter fiber and restores from a JSON checkpoint', async () => {

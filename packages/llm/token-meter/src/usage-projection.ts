@@ -106,14 +106,25 @@ export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
  *
  * Each v2 Assistant settlement contributes the last usage sample embedded in
  * its stream. `llm/retry-started` closes the replacement slot so the retried
- * attempt adds to the total.
+ * attempt adds to the total. A `compaction/summary` that carries
+ * provider-reported usage adds the summarize call's cost: it is not an
+ * Assistant settlement, so it always adds and never enters the replacement
+ * slot.
  */
 export const tokenUsageProjectionDefinition = {
   key: 'tokenUsage',
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: tokenUsageStateSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
   apply: (state, event) => {
+    if (event.type === 'compaction/summary') {
+      const usage = event.data.usage
+      if (usage === undefined) return state
+      return {
+        totals: addReplacing(state.totals, undefined, bucketsFrom(usage)),
+        last: state.last,
+      }
+    }
     if (event.type === 'llm/retry-started') {
       return state.last?.turn === event.data.turn && state.last.step === event.data.step
         ? { ...state, last: null }
